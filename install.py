@@ -3,12 +3,10 @@ import ctypes
 import os
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CHAT_MODEL = "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit"
-MODEL_DIR = "ternary-bonsai-2-2b-mlx-2bit"
-PKGS = ["openwakeword==0.6.0", "faster-whisper==1.2.1", "sounddevice", "pystray", "pillow", "psutil", "pywin32", "requests",
-        "torch>=2.4", "transformers>=5.5.0", "accelerate", "safetensors", "huggingface_hub", "jinja2"]
+PKGS = ["openwakeword==0.6.0", "faster-whisper==1.2.1", "sounddevice", "pystray", "pillow", "psutil", "pywin32", "requests"]
 
 
 def step(n, text):
@@ -24,6 +22,18 @@ def ram_gb():
     return m.x0 / 2**30
 
 
+def ollama():
+    exe = os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
+    return exe if os.path.exists(exe) else "ollama"
+
+
+def have_ollama():
+    try:
+        return subprocess.run([ollama(), "--version"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
 def shortcut(folder):
     q = lambda s: s.replace("'", "''")
     ps = (f"$d=[Environment]::GetFolderPath('{folder}'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut($d+'\\Jarvis.lnk');"
@@ -37,8 +47,8 @@ def main():
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", *PKGS], check=True)
 
     ram = ram_gb()
-    speech = "small" if ram >= 7 else "base"
-    print(f"      Memory: {ram:.0f} GB, so using Bonsai-2:2b and speech model '{speech}'.")
+    chat, speech = ("gemma3:4b", "small") if ram >= 11 else ("gemma2:2b", "small") if ram >= 7 else ("gemma3:1b", "base")
+    print(f"      Memory: {ram:.0f} GB, so using {chat} and speech model '{speech}'.")
 
     step(2, "Downloading the Hey Jarvis wake word")
     from openwakeword.utils import download_models
@@ -48,14 +58,20 @@ def main():
     from faster_whisper import download_model
     download_model(speech, output_dir=os.path.join(HERE, "models", "whisper-" + speech))
 
-    step(4, "Downloading the offline AI, Bonsai-2:2b (about 1.2 GB)")
-    from huggingface_hub import snapshot_download
-    snapshot_download(repo_id=CHAT_MODEL, local_dir=os.path.join(HERE, "models", MODEL_DIR))
+    step(4, "Setting up the offline AI (up to 3.5 GB)")
+    if not have_ollama():
+        subprocess.run(["winget", "install", "-e", "--id", "Ollama.Ollama", "--accept-source-agreements", "--accept-package-agreements"])
+    if not have_ollama():
+        sys.exit("Ollama did not install. Install it from https://ollama.com/download then run Setup again.")
+    if subprocess.run([ollama(), "list"], capture_output=True).returncode:
+        subprocess.Popen([ollama(), "serve"], creationflags=0x08000000)
+        time.sleep(6)
+    subprocess.run([ollama(), "pull", chat], check=True)
 
     step(5, "Adding a Desktop shortcut")
     from jarvis import DEFAULTS, load, save
     cfg = {**DEFAULTS, **load("config.json", {})}
-    cfg.update(chat_model=MODEL_DIR, chat_device="auto", speech_model=speech)
+    cfg.update(chat_model=chat, speech_model=speech)
     save("config.json", cfg)
     shortcut("Desktop")
     if input("      Start Jarvis automatically when Windows starts? (y/n): ").strip().lower().startswith("y"):
