@@ -7,7 +7,6 @@ import re
 import sys
 import threading
 import time
-import urllib.request
 from collections import deque
 from datetime import datetime, timedelta
 
@@ -17,9 +16,8 @@ from understand import best_match, is_yes, rank_files, similarity, understand, w
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RATE, BLOCK = 16000, 1280  # 80 ms blocks
-OLLAMA = "http://127.0.0.1:11434"
-DEFAULTS = {"wake_word": True, "wake_sensitivity": 0.5, "chat_model": "gemma3:4b", "speech_model": "small",
-            "extra_folders": []}
+DEFAULTS = {"wake_word": True, "wake_sensitivity": 0.5, "chat_model": "ternary-bonsai-2-2b-mlx-2bit",
+            "chat_device": "auto", "speech_model": "small", "extra_folders": []}
 NEVER_OPEN = {".exe", ".bat", ".cmd", ".ps1", ".msi", ".vbs", ".js", ".scr", ".com", ".reg", ".lnk", ".jar", ".hta", ".wsf"}
 SKIP = {"node_modules", "__pycache__", "venv", "appdata", "$recycle.bin"}
 
@@ -129,10 +127,14 @@ def level(frame):
 
 
 class Brain:
-    """Talks to the AI model running on this laptop through Ollama."""
+    """Runs the Bonsai-2:2b AI model on this laptop with PyTorch."""
 
     def __init__(self, cfg, hindi_voice):
-        self.model = cfg["chat_model"]
+        import bonsai
+        self.bonsai = bonsai
+        self.model, self.tokenizer = bonsai.load(cfg.get("chat_model"), device=cfg.get("chat_device", "auto"))
+        self.max_context, self.max_new_tokens = 4096, 300
+        self._stop, self._streamer = threading.Event(), None
         script = ("Reply in the language the user used. Write Hindi in Devanagari script."
                   if hindi_voice else "Reply in simple Hinglish written in Roman letters, or in English if the user spoke English.")
         self.system = ("You are Jarvis, a friendly voice assistant on a laptop in India. Your answer is read aloud: use one to "
@@ -142,28 +144,72 @@ class Brain:
                        "The user's words come from speech recognition and may contain small mistakes.")
         self.history = deque(maxlen=8)
 
+    def stop(self):
+        self._stop.set()
+        streamer = self._streamer
+        if streamer is not None:
+            try:
+                streamer.stop()
+            except Exception:
+                pass
+
     def sentences(self, text):
+        import torch
+        from transformers import TextIteratorStreamer
+        from transformers.generation.logits_process import LogitsProcessorList
+        from transformers.generation.stopping_criteria import StoppingCriteriaList
         msgs = [{"role": "system", "content": self.system + datetime.now().strftime(" It is %A, %d %B %Y, %I:%M %p.")}]
         msgs += list(self.history) + [{"role": "user", "content": text}]
-        body = json.dumps({"model": self.model, "messages": msgs, "stream": True, "keep_alive": "20m",
-                           "options": {"num_ctx": 4096, "num_predict": 300, "temperature": 0.5}}).encode()
-        req = urllib.request.Request(OLLAMA + "/api/chat", body, {"Content-Type": "application/json"})
+        prompt = self.tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        ids = self.tokenizer(prompt, return_tensors="pt", add_special_tokens=False)["input_ids"]
+        limit = max(256, self.max_context - self.max_new_tokens)
+        if ids.shape[1] > limit:
+            ids = torch.cat([ids[:, :256], ids[:, -(limit - 256):]], dim=1)
+        ids = ids.to(self.model.device)
+        streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+        stop, errors = threading.Event(), []
+        self._stop, self._streamer = stop, streamer
+        kwargs = {
+            "input_ids": ids, "attention_mask": torch.ones_like(ids), "streamer": streamer,
+            "max_new_tokens": self.max_new_tokens, "do_sample": True, "temperature": 0.7, "top_p": 0.8, "top_k": 20,
+            "pad_token_id": 248044, "eos_token_id": [248046, 248044],
+            "logits_processor": LogitsProcessorList([self.bonsai.presence_penalty(1.5, 64)]),
+            "stopping_criteria": StoppingCriteriaList([self.bonsai.stop_when(stop)]),
+        }
+
+        def generate():
+            try:
+                with torch.inference_mode():
+                    self.model.generate(**kwargs)
+            except Exception as exc:
+                errors.append(exc)
+                streamer.end()
+
+        thread = threading.Thread(target=generate, daemon=True)
+        thread.start()
         full, buf = "", ""
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=180) as r:
-            for line in r:
-                d = json.loads(line)
-                if d.get("error"):
-                    raise RuntimeError(d["error"])
-                piece = d.get("message", {}).get("content", "")
+        try:
+            for piece in streamer:
+                if stop.is_set():
+                    break
+                if not piece:
+                    continue
+                piece = re.sub(r"</?think>", "", piece)
                 full += piece
                 buf += re.sub(r"[*#`_]", "", piece)
                 while (m := re.search(r"[.!?।]\s", buf)):
                     yield buf[:m.end()].strip()
                     buf = buf[m.end():]
-        if buf.strip():
-            yield buf.strip()
-        self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": full}]
+            if errors:
+                raise errors[0]
+            if buf.strip():
+                yield buf.strip()
+        finally:
+            stop.set()
+            if self._streamer is streamer:
+                self._streamer = None
+            thread.join(timeout=5)
+        self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": full.strip()}]
 
 
 class Jarvis:
@@ -472,11 +518,13 @@ class Jarvis:
                 self.state("speaking")
                 self.voice.start(sentence)
                 if self.pressed.is_set() or self.quit.is_set():
+                    self.brain.stop()
                     break
-        except OSError:
-            logging.exception("chat model not reachable")
-            return self.say("Mera AI brain abhi chal nahi raha. Ollama app check kijiye.",
-                            "मेरा AI दिमाग़ अभी चल नहीं रहा। Ollama ऐप चेक कीजिए।")
+        except Exception:
+            logging.exception("chat model failed")
+            self.brain.stop()
+            return self.say("Mera AI brain abhi chal nahi raha. Jarvis folder mein jarvis-errors.log dekhiye.",
+                            "मेरा AI दिमाग़ अभी चल नहीं रहा। Jarvis फ़ोल्डर में jarvis-errors.log देखिए।")
         self.wait_speech()
 
 
@@ -526,16 +574,6 @@ class Tray:
             logging.exception("notification failed")
 
 
-def start_ollama():
-    import subprocess
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        opener.open(OLLAMA, timeout=2)
-    except OSError:
-        exe = os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
-        subprocess.Popen([exe if os.path.exists(exe) else "ollama", "serve"], creationflags=0x08000000)
-
-
 def main():
     # Only errors are logged. What you say is never written to disk, except reminders you set.
     logging.basicConfig(filename=os.path.join(HERE, "jarvis-errors.log"), level=logging.ERROR, format="%(asctime)s %(message)s")
@@ -549,10 +587,6 @@ def main():
     import laptop
     tray = Tray()
     try:
-        try:
-            start_ollama()
-        except OSError:
-            logging.exception("could not start Ollama")
         cfg = {**DEFAULTS, **load("config.json", {})}
         voice = laptop.Voice()
         j = Jarvis(cfg, laptop, Ears(cfg), voice, Brain(cfg, bool(voice.hindi)), tray)
