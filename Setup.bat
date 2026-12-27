@@ -7,8 +7,8 @@ if not exist "install.py" (
   pause
   exit /b 1
 )
-echo This installs Jarvis in this folder. It needs internet and about 6 GB of free space.
-echo It also installs Python 3.12 and Ollama if you do not have them.
+echo This installs Jarvis in this folder. It needs internet and about 8 GB of free space.
+echo It also installs Python 3.12 if you do not have it, plus PyTorch and the Bonsai-2:2b AI model.
 echo Do not move this folder afterwards. Close this window now if you want to stop.
 pause
 set "PY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"

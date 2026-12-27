@@ -20,10 +20,10 @@ An offline voice assistant for Windows that understands Hindi, English and Hingl
 
 ## Setup
 
-You need Windows 10 or 11, a microphone, about 6 GB of free space, and internet for the first setup.
+You need Windows 10 or 11, a microphone, about 8 GB of free space, and internet for the first setup.
 
 1. Click **Code > Download ZIP** and extract it to a permanent folder, such as `C:\Jarvis`. Avoid folders that OneDrive syncs.
-2. Double-click `Setup.bat`. It installs Python 3.12 and Ollama if they are missing, then downloads the models.
+2. Double-click `Setup.bat`. It installs Python 3.12 if it is missing, installs PyTorch and the other parts, then downloads the models, including the Bonsai-2:2b AI model (about 1.2 GB).
 3. In **Settings > Privacy & security > Microphone**, allow desktop apps to use the microphone.
 4. Optional: for a natural Hindi voice, add **Hindi (India)** under **Settings > Time & language > Speech > Manage voices**, then restart the assistant.
 
@@ -51,6 +51,11 @@ Edit `config.json` (created by setup), then restart the assistant.
 
 - `wake_sensitivity`: raise to 0.7 if it wakes by mistake, lower to 0.3 if it misses you.
 - `extra_folders`: more places to search for files, for example `["D:\\Work"]`.
+- `chat_device`: `"auto"` uses an NVIDIA GPU if available, otherwise the CPU. Set it to `"cuda"` or `"cpu"` to force one, or `"mps"` on Apple Silicon.
+
+## AI model
+
+Answers come from [Bonsai-2:2b](https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-mlx-2bit), a small ternary model, running locally through PyTorch and Transformers. `bonsai.py` unpacked its weights for PyTorch; the system prompt is in `jarvis.py`. The first answer after start can be slow while the model loads, and the assistant works offline after setup.
 
 ## Limitations
 
@@ -58,8 +63,8 @@ The AI model is small and offline. It can be confidently wrong and knows nothing
 
 ## Built with
 
-[openWakeWord](https://github.com/dscripka/openWakeWord), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [Ollama](https://ollama.com).
+[openWakeWord](https://github.com/dscripka/openWakeWord), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [PyTorch](https://pytorch.org) and [Transformers](https://github.com/huggingface/transformers) with [Bonsai-2:2b](https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-mlx-2bit) by Prism ML.
 
-These tools and the models downloaded during setup have their own licences. The ready-made "Hey Jarvis" wake word model is licensed CC BY-NC-SA 4.0, which means **non-commercial use only**.
+These tools and the models downloaded during setup have their own licences. The Bonsai-2:2b model is Apache 2.0. The ready-made "Hey Jarvis" wake word model is licensed CC BY-NC-SA 4.0, which means **non-commercial use only**.
 
 This is a personal project, not affiliated with or endorsed by Marvel or Disney.
